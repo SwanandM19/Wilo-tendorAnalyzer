@@ -1,20 +1,36 @@
 import NextAuth from "next-auth";
-import { authConfig } from "./lib/auth.config"; // Adjust path if auth.config is inside your root folder instead of /lib
+import { authConfig } from "./lib/auth.config";
 import { NextResponse } from "next/server";
 
 const { auth } = NextAuth({
   ...authConfig,
-  secret: process.env.AUTH_SECRET // Bind the runtime string environment instance here
+  secret: process.env.AUTH_SECRET,
 });
 
 export default auth((req) => {
   const isLoggedIn = !!req.auth;
-  const isLoginPage = req.nextUrl.pathname === "/login";
+  const { pathname } = req.nextUrl;
 
+  const isLoginPage = pathname === "/login";
+  const isProtectedApi =
+    pathname.startsWith("/api/extract") ||
+    pathname.startsWith("/api/summary") ||
+    pathname.startsWith("/api/chat");
+
+  // ── Protected API routes: return 401 JSON for unauthenticated requests ──
+  if (isProtectedApi && !isLoggedIn) {
+    return NextResponse.json(
+      { error: "Unauthorized. Please log in to use this feature." },
+      { status: 401 }
+    );
+  }
+
+  // ── Page routes: redirect to /login if not authenticated ───────────────
   if (!isLoggedIn && !isLoginPage) {
     return NextResponse.redirect(new URL("/login", req.nextUrl));
   }
 
+  // ── Redirect authenticated user away from login page ───────────────────
   if (isLoggedIn && isLoginPage) {
     return NextResponse.redirect(new URL("/", req.nextUrl));
   }
@@ -22,11 +38,15 @@ export default auth((req) => {
   return NextResponse.next();
 });
 
-// export const config = {
-//   matcher: ["/((?!_next/static|_next/image|favicon.ico|api).*)"],
-// };
-
 export const config = {
-  // Add png, jpg, svg explicitly to the negative lookahead exclusion group
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|api|.*\\.(?:png|jpg|jpeg|gif|svg|ico)$).*)"],
+  // Match all routes EXCEPT:
+  //   - Next.js internals (_next/static, _next/image)
+  //   - favicon.ico
+  //   - /api/auth/** (NextAuth internal endpoints — must stay public)
+  //   - /api/register (public registration endpoint)
+  //   - Static image files
+  // This means /api/extract, /api/summary, /api/chat ARE matched and protected.
+  matcher: [
+    "/((?!_next/static|_next/image|favicon\\.ico|api/auth|api/register|.*\\.(?:png|jpg|jpeg|gif|svg|ico)$).*)",
+  ],
 };

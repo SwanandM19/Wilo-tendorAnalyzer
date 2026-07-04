@@ -2260,6 +2260,7 @@ import {
 } from "@/lib/fixedTableSchema";
 import type { ExtractResponse, UploadedFile } from "@/app/api/extract/route";
 import { SignOutButton } from "@/components/SignOutButton";
+import { signIn } from "next-auth/react";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -2346,8 +2347,7 @@ export default function Home() {
   const [theme, setTheme] = useState<"dark" | "light">("light");
 
   // ── Step state: "login" | "setup" | "workspace" ─────────────────────────
-  // const [step, setStep] = useState<"login" | "setup" | "workspace">("login");
-  const [step, setStep] = useState<"login" | "setup" | "workspace">("setup");
+  const [step, setStep] = useState<"login" | "setup" | "workspace">("login");
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -2462,11 +2462,22 @@ export default function Home() {
     }
     setLoginLoading(true);
     setLoginError("");
-    // Placeholder auth — replace with real API call when access control matrix is ready
-    await new Promise((r) => setTimeout(r, 800));
-    // For now: any non-empty credentials pass
-    setLoginLoading(false);
-    setStep("setup");
+    try {
+      const res = await signIn("credentials", {
+        email: loginEmail.trim(),
+        password: loginPassword,
+        redirect: false,
+      });
+      if (res?.error) {
+        setLoginError("Invalid credentials. Please check your email and password.");
+      } else {
+        setStep("setup");
+      }
+    } catch {
+      setLoginError("An unexpected error occurred. Please try again.");
+    } finally {
+      setLoginLoading(false);
+    }
   };
 
   // ── File Upload Handler ────────────────────────────────────────────────────
@@ -2483,12 +2494,23 @@ export default function Home() {
         file.name.endsWith(".xls") ||
         file.name.endsWith(".csv");
 
+      // ── 50 MB file size limit ───────────────────────────────────────────
+      const MAX_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+      if (file.size > MAX_FILE_BYTES) {
+        const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+        alert(
+          `"${file.name}" is ${sizeMB} MB — exceeds the 50 MB upload limit.\nPlease reduce the file size and try again.`,
+        );
+        continue;
+      }
+
       if (!isPdf && !isExcel) {
         alert(
           `Skipping unsupported file: ${file.name}. Only PDF, XLSX, XLS, CSV are supported.`,
         );
         continue;
       }
+
 
       setUploadedFiles((prev) => [
         ...prev,
