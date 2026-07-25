@@ -8,6 +8,14 @@ export type FieldDefinition = {
   searchHint: string;
 };
 
+// Fields outside the "General" section may carry more than one distinct
+// value in a source document (e.g. separate duty/standby pump items). Those
+// fields are allowed to split into tag1/tag2/tag3 rows instead of being
+// merged into one value — "General" (client/project details) never splits.
+export const GENERAL_SECTION = "General";
+export const isTaggableField = (f: FieldDefinition) =>
+  f.section !== GENERAL_SECTION;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // BSC – HVAC SCHEMA
 // ─────────────────────────────────────────────────────────────────────────────

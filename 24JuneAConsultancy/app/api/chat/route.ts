@@ -131,7 +131,7 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function cleanText(text: string, limit = 12000): string {
+function cleanText(text: string, limit = 60000): string {
   return text.replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
@@ -321,7 +321,11 @@ export async function POST(req: Request) {
 
     for (const file of chatFiles) {
       console.log(`  Reading file for chat: ${file.fileName}`);
-      const cleanedText = cleanText(file.fileText, 12000);
+      const cleanedText = cleanText(file.fileText, 60000);
+      console.log(
+        `  [chat debug] ${file.fileName}: raw=${file.fileText.length} chars, sent-to-model=${cleanedText.length} chars` +
+          (file.fileText.length > cleanedText.length ? " (TRUNCATED)" : ""),
+      );
       const answer = await askOneFile(file.fileName, cleanedText, question, historyText);
       fileAnswers.push({
         fileName: file.fileName,

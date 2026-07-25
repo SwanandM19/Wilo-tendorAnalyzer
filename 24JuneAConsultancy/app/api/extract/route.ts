@@ -8,6 +8,7 @@ import {
   BSC_HYPN_SCHEMA,
   getSchemaChunks,
   initializeFields,
+  isTaggableField,
   type FieldDefinition,
 } from "@/lib/fixedTableSchema";
 
@@ -94,7 +95,9 @@ async function extractChunk(
   const fieldList = chunkFields
     .map(
       (f) =>
-        `- key: "${f.key}" | label: "${f.label}" | section: "${f.section}" | hint: "${f.searchHint}"`
+        `- key: "${f.key}" | label: "${f.label}" | section: "${f.section}" | hint: "${f.searchHint}"${
+          isTaggableField(f) ? " | taggable: true" : ""
+        }`
     )
     .join("\n");
 
@@ -111,6 +114,7 @@ Rules:
 - If a value is missing, return exactly: Not found
 - Do not guess.
 - Do not explain.
+- For fields marked "taggable: true": if the document gives more than one distinct value for that field (e.g. separate pump/equipment items, duty vs standby), put the first value in "value" and the additional distinct values in "tag2" (and "tag3" if a third exists). Do NOT concatenate multiple values into one string (no "Item 1: X, Item 2: Y" text, no comma-joining). If there is only one value, put it in "value" and leave tag2/tag3 out entirely.
 
 Fields to extract:
 ${fieldList}
@@ -119,12 +123,25 @@ Document text:
 ${fileText}
 `;
 
-  const properties: Record<string, { type: Type; description: string }> = {};
+  const properties: Record<string, object> = {};
   for (const f of chunkFields) {
-    properties[f.key] = {
-      type: Type.STRING,
-      description: `${f.label} (${f.section})`,
-    };
+    if (isTaggableField(f)) {
+      properties[f.key] = {
+        type: Type.OBJECT,
+        description: `${f.label} (${f.section}) — may contain multiple tagged values`,
+        properties: {
+          value: { type: Type.STRING, description: "The first/primary value" },
+          tag2: { type: Type.STRING, description: "Second distinct value, if present" },
+          tag3: { type: Type.STRING, description: "Third distinct value, if present" },
+        },
+        required: ["value"],
+      };
+    } else {
+      properties[f.key] = {
+        type: Type.STRING,
+        description: `${f.label} (${f.section})`,
+      };
+    }
   }
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -150,8 +167,23 @@ ${fileText}
 
       for (const f of chunkFields) {
         const val = parsed[f.key];
-        normalized[f.key] =
-          typeof val === "string" && val.trim() ? val.trim() : "Not found";
+
+        if (isTaggableField(f)) {
+          const obj = val && typeof val === "object" ? (val as Record<string, unknown>) : {};
+          const primary = obj.value;
+          normalized[f.key] =
+            typeof primary === "string" && primary.trim() ? primary.trim() : "Not found";
+
+          for (const tagKey of ["tag2", "tag3"] as const) {
+            const tagVal = obj[tagKey];
+            if (typeof tagVal === "string" && tagVal.trim() && tagVal.trim() !== "Not found") {
+              normalized[`${f.key}__${tagKey}`] = tagVal.trim();
+            }
+          }
+        } else {
+          normalized[f.key] =
+            typeof val === "string" && val.trim() ? val.trim() : "Not found";
+        }
       }
 
       return normalized;

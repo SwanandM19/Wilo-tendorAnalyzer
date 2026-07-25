@@ -15,7 +15,8 @@ export default auth((req) => {
   const isProtectedApi =
     pathname.startsWith("/api/extract") ||
     pathname.startsWith("/api/summary") ||
-    pathname.startsWith("/api/chat");
+    pathname.startsWith("/api/chat") ||
+    pathname.startsWith("/api/ocr");
 
   // ── Protected API routes: return 401 JSON for unauthenticated requests ──
   if (isProtectedApi && !isLoggedIn) {
