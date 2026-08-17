@@ -9,6 +9,7 @@ import {
   getSchemaChunks,
   initializeFields,
   isTaggableField,
+  hasFieldValue,
   type FieldDefinition,
 } from "@/lib/fixedTableSchema";
 
@@ -114,7 +115,12 @@ Rules:
 - If a value is missing, return exactly: Not found
 - Do not guess.
 - Do not explain.
-- For fields marked "taggable: true": if the document gives more than one distinct value for that field (e.g. separate pump/equipment items, duty vs standby), put the first value in "value" and the additional distinct values in "tag2" (and "tag3" if a third exists). Do NOT concatenate multiple values into one string (no "Item 1: X, Item 2: Y" text, no comma-joining). If there is only one value, put it in "value" and leave tag2/tag3 out entirely.
+- For fields marked "taggable: true": "value" and "tag1"/"tag2"/"tag3" are INDEPENDENT slots. Fill each one only if the document genuinely supports it, and never leave one blank just because another has content:
+  - If the document states a general/common value for this field that is NOT tied to any specific item, put it in "value".
+  - If the document itemizes multiple distinct values for this field (e.g. separate pump/equipment items, duty vs standby, Item 1/Item 2/Item 3), put each item's value in "tag1", "tag2", "tag3" respectively, in item order.
+  - If the document has BOTH a general/common statement AND itemized values for the same field, report BOTH: fill "value" with the general one AND fill tag1/tag2/tag3 with the itemized ones — do not pick one over the other.
+  - If only one of these representations exists, fill only that one and leave the rest out.
+  - Do NOT concatenate multiple values into one string (no "Item 1: X, Item 2: Y" text, no comma-joining) — always use the separate slots.
 
 Fields to extract:
 ${fieldList}
@@ -128,13 +134,19 @@ ${fileText}
     if (isTaggableField(f)) {
       properties[f.key] = {
         type: Type.OBJECT,
-        description: `${f.label} (${f.section}) — may contain multiple tagged values`,
+        description: `${f.label} (${f.section}) — independent general value plus independent per-item tag values`,
         properties: {
-          value: { type: Type.STRING, description: "The first/primary value" },
-          tag2: { type: Type.STRING, description: "Second distinct value, if present" },
-          tag3: { type: Type.STRING, description: "Third distinct value, if present" },
+          value: {
+            type: Type.STRING,
+            description: "General/common value not tied to a specific item, if the document states one",
+          },
+          tag1: {
+            type: Type.STRING,
+            description: "Item 1's specific value, if the document itemizes multiple distinct values",
+          },
+          tag2: { type: Type.STRING, description: "Item 2's specific value, if present" },
+          tag3: { type: Type.STRING, description: "Item 3's specific value, if present" },
         },
-        required: ["value"],
       };
     } else {
       properties[f.key] = {
@@ -170,15 +182,20 @@ ${fileText}
 
         if (isTaggableField(f)) {
           const obj = val && typeof val === "object" ? (val as Record<string, unknown>) : {};
-          const primary = obj.value;
-          normalized[f.key] =
-            typeof primary === "string" && primary.trim() ? primary.trim() : "Not found";
+          const readSlot = (slotKey: string): string => {
+            const raw = obj[slotKey];
+            const trimmed = typeof raw === "string" ? raw.trim() : "";
+            return trimmed && trimmed !== "Not found" ? trimmed : "";
+          };
 
-          for (const tagKey of ["tag2", "tag3"] as const) {
-            const tagVal = obj[tagKey];
-            if (typeof tagVal === "string" && tagVal.trim() && tagVal.trim() !== "Not found") {
-              normalized[`${f.key}__${tagKey}`] = tagVal.trim();
-            }
+          // "value" (common/general) and tag1/tag2/tag3 (per-item) are fully
+          // independent — each is only set when the model actually reported
+          // it, never inferred from whether the other slot has content.
+          normalized[f.key] = readSlot("value") || "Not found";
+
+          for (const tagKey of ["tag1", "tag2", "tag3"] as const) {
+            const tagVal = readSlot(tagKey);
+            if (tagVal) normalized[`${f.key}__${tagKey}`] = tagVal;
           }
         } else {
           normalized[f.key] =
@@ -326,7 +343,7 @@ export async function POST(req: Request) {
     }
 
     const missingFields = schema
-      .filter((f) => f.required && (mergedFields[f.key] ?? "Not found") === "Not found")
+      .filter((f) => f.required && !hasFieldValue(mergedFields, f.key))
       .map((f) => ({
         key: f.key,
         label: f.label,

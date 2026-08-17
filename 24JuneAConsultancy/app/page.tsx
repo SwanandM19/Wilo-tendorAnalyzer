@@ -2259,6 +2259,7 @@ import {
   BSC_HVAC_SECTIONS,
   BSC_HYPN_SCHEMA,
   BSC_HYPN_SECTIONS,
+  hasFieldValue,
   type FieldDefinition,
 } from "@/lib/fixedTableSchema";
 import type { ExtractResponse, UploadedFile } from "@/app/api/extract/route";
@@ -2351,33 +2352,33 @@ async function extractWordText(buffer: ArrayBuffer): Promise<string> {
   return result.value;
 }
 
-// ─── Tag1/Tag2/Tag3 column display ──────────────────────────────────────────────
-// A field always occupies exactly one row. Untagged fields populate the normal
-// "Extracted Value" column, exactly as before. Fields where the model found
-// more than one distinct value populate Tag 1/Tag 2/Tag 3 columns instead and
-// leave "Extracted Value" blank.
+// ─── Extracted Value / Tag1/Tag2/Tag3 column display ────────────────────────────
+// A field always occupies exactly one row. "value" (Extracted Value) and
+// tag1/tag2/tag3 are fully independent columns — each is filled only when the
+// model actually reported that slot, regardless of whether the others are
+// filled. A field with both a common statement AND itemized values shows
+// both simultaneously; a field with only one representation shows only that
+// one; "found" reflects EITHER being present, for status/badge purposes.
 
 type FieldDisplay = {
   value: string;
   tag1: string;
   tag2: string;
   tag3: string;
-  isTagged: boolean;
+  found: boolean;
 };
 
 function getFieldDisplay(
   fields: Record<string, string>,
   f: FieldDefinition,
 ): FieldDisplay {
-  const base = fields[f.key] ?? "Not found";
-  const tag2 = fields[`${f.key}__tag2`];
-  const tag3 = fields[`${f.key}__tag3`];
-
-  if (!tag2) {
-    return { value: base, tag1: "", tag2: "", tag3: "", isTagged: false };
-  }
-
-  return { value: "", tag1: base, tag2, tag3: tag3 ?? "", isTagged: true };
+  return {
+    value: fields[f.key] ?? "Not found",
+    tag1: fields[`${f.key}__tag1`] ?? "",
+    tag2: fields[`${f.key}__tag2`] ?? "",
+    tag3: fields[`${f.key}__tag3`] ?? "",
+    found: hasFieldValue(fields, f.key),
+  };
 }
 
 // ─── OCR helpers (scanned images / no-text-layer PDFs) ─────────────────────────
@@ -2964,13 +2965,11 @@ export default function Home() {
       aoa.push(["", section, "", "", "", "", "", "", ""]);
       for (const f of sectionFields) {
         const display = getFieldDisplay(extractedFields, f);
-        const primaryValue = display.isTagged ? display.tag1 : display.value;
-        const status =
-          primaryValue === "Not found"
-            ? f.required
-              ? "⚠ Missing"
-              : "—"
-            : "✓ Found";
+        const status = display.found
+          ? "✓ Found"
+          : f.required
+            ? "⚠ Missing"
+            : "—";
         aoa.push([
           srNo++,
           section,
@@ -3610,7 +3609,7 @@ export default function Home() {
                         ? activeSchema.filter(
                           (f) =>
                             f.section === s &&
-                            extractedFields[f.key] !== "Not found",
+                            hasFieldValue(extractedFields, f.key),
                         ).length
                         : 0;
                       const total = activeSchema.filter(
