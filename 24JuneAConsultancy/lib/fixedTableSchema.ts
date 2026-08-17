@@ -16,21 +16,6 @@ export const GENERAL_SECTION = "General";
 export const isTaggableField = (f: FieldDefinition) =>
   f.section !== GENERAL_SECTION;
 
-// A taggable field's common value (fieldKey) and its per-item tag1/tag2/tag3
-// values are independent — a field counts as "found" if ANY of them are
-// present, not just the common value. Used for missing-field checks and
-// found/status badges on both the API and UI side.
-export const hasFieldValue = (
-  fields: Record<string, string>,
-  key: string
-): boolean => {
-  if ((fields[key] ?? "Not found") !== "Not found") return true;
-  return (["__tag1", "__tag2", "__tag3"] as const).some((suffix) => {
-    const v = fields[`${key}${suffix}`];
-    return !!v && v !== "Not found";
-  });
-};
-
 // ─────────────────────────────────────────────────────────────────────────────
 // BSC – HVAC SCHEMA
 // ─────────────────────────────────────────────────────────────────────────────
@@ -970,7 +955,10 @@ export type WWSectionName = typeof WW_SECTIONS[number];
 // SHARED HELPERS — work for any schema
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const CHUNK_SIZE = 50;
+// Kept small enough that Gemini's structured-output schema (each taggable
+// field expands to a nested object with value/tag2/tag3/common properties)
+// stays under the provider's constraint-state limit for one request.
+export const CHUNK_SIZE = 30;
 
 export const getFieldsBySection = (
   schema: FieldDefinition[],
