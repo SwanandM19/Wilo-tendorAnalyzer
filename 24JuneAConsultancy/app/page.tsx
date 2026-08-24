@@ -2259,6 +2259,7 @@ import {
   BSC_HVAC_SECTIONS,
   BSC_HYPN_SCHEMA,
   BSC_HYPN_SECTIONS,
+  getSchemaChunks,
   type FieldDefinition,
 } from "@/lib/fixedTableSchema";
 import type { ExtractResponse, UploadedFile } from "@/app/api/extract/route";
@@ -2738,7 +2739,8 @@ export default function Home() {
     setUploadedFiles((prev) => prev.filter((f) => f.id !== id));
 
   const readyFiles = uploadedFiles.filter((f) => f.status === "ready");
-  const CHUNKS_PER_FILE = Math.ceil(activeSchema.length / 50);
+  const schemaChunks = useMemo(() => getSchemaChunks(activeSchema), [activeSchema]);
+  const CHUNKS_PER_FILE = schemaChunks.length;
   const estimatedCalls = readyFiles.length * CHUNKS_PER_FILE;
 
   // ── Proceed to Workspace ───────────────────────────────────────────────────
@@ -2784,45 +2786,80 @@ export default function Home() {
     );
 
     let combinedFields: Record<string, string> = {};
-    let combinedMissing: ExtractResponse["missingFields"] = [];
     let processedNames: string[] = [];
     let runningCallsCount = 0;
+
+    // One request per (file, chunk) instead of one request per file that
+    // loops every chunk server-side. A single request handling all chunks
+    // for a large schema/document can run long enough — especially on the
+    // pro model plus provider-side slowdowns — to exceed the hosting
+    // platform's per-request time limit, which killed the whole extraction
+    // (and threw the "unexpected JSON" error, since a hard-killed request
+    // returns no valid body) partway through. Chunk-at-a-time keeps every
+    // single request short regardless of document size, and a retry is a
+    // brand-new request with its own fresh time budget rather than more
+    // time squeezed out of one already-running request.
+    const fetchChunk = async (
+      currentFile: UploadedFileUI,
+      chunkIdx: number,
+      attempts = 3,
+    ): Promise<ExtractResponse> => {
+      let lastError: unknown;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        try {
+          const res = await fetch("/api/extract", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              files: [
+                {
+                  fileName: currentFile.fileName,
+                  fileText: currentFile.fileText,
+                },
+              ],
+              tenderType,
+              chunkIndex: chunkIdx,
+            }),
+          });
+
+          const result: ExtractResponse & { error?: string } = await res.json();
+          if (!res.ok)
+            throw new Error(
+              result.error ||
+                `Extraction failed for ${currentFile.fileName} (chunk ${chunkIdx + 1})`,
+            );
+          return result;
+        } catch (err) {
+          lastError = err;
+          if (attempt < attempts - 1) {
+            await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+          }
+        }
+      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error(
+            `Extraction failed for ${currentFile.fileName} (chunk ${chunkIdx + 1})`,
+          );
+    };
 
     try {
       for (const currentFile of readyFiles) {
         setProgress((p) => ({ ...p, currentFile: currentFile.fileName }));
 
-        const res = await fetch("/api/extract", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            files: [
-              {
-                fileName: currentFile.fileName,
-                fileText: currentFile.fileText,
-              },
-            ],
-            tenderType,
-          }),
-        });
+        for (let chunkIdx = 0; chunkIdx < schemaChunks.length; chunkIdx++) {
+          const result = await fetchChunk(currentFile, chunkIdx);
 
-        const result: ExtractResponse & { error?: string } = await res.json();
-        if (!res.ok)
-          throw new Error(
-            result.error || `Extraction failed for ${currentFile.fileName}`,
-          );
+          combinedFields = { ...combinedFields, ...(result.fields ?? {}) };
+          runningCallsCount += 1;
 
-        combinedFields = { ...combinedFields, ...(result.fields ?? {}) };
-        combinedMissing = [...combinedMissing, ...(result.missingFields ?? [])];
-        processedNames = [...processedNames, ...(result.filesProcessed ?? [])];
+          setProgress((p: ProgressState) => ({
+            ...p,
+            completedCalls: Math.min(runningCallsCount, estimatedCalls),
+          }));
+        }
 
-        const callsMadeForThisFile = result.totalCallsMade ?? CHUNKS_PER_FILE;
-        runningCallsCount += callsMadeForThisFile;
-
-        setProgress((p) => ({
-          ...p,
-          completedCalls: Math.min(runningCallsCount, estimatedCalls),
-        }));
+        processedNames = [...processedNames, currentFile.fileName];
 
         setUploadedFiles((prev) =>
           prev.map((f) =>
@@ -2830,6 +2867,17 @@ export default function Home() {
           ),
         );
       }
+
+      const combinedMissing: ExtractResponse["missingFields"] = activeSchema
+        .filter(
+          (f: FieldDefinition) =>
+            f.required && (combinedFields[f.key] ?? "Not found") === "Not found",
+        )
+        .map((f: FieldDefinition) => ({
+          key: f.key,
+          label: f.label,
+          section: f.section,
+        }));
 
       setExtractedFields(combinedFields);
       setMissingFields(combinedMissing);

@@ -51,6 +51,11 @@ export type ExtractResponse = {
   totalCallsMade: number;
   tenderType: TenderType;
   warning?: string;
+  // Present when the request targeted a single chunk (see `chunkIndex` in
+  // the request body) — lets the caller drive its own chunk-by-chunk loop
+  // instead of one request processing every chunk for a file end to end.
+  chunkIndex?: number;
+  totalChunks?: number;
 };
 
 function resolveSchema(tenderType: TenderType): FieldDefinition[] {
@@ -82,8 +87,8 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getRetryDelayMs(error: unknown, attempt: number): number {
-  const fallback = Math.min(60000, 4000 * (attempt + 1));
+function getRetryDelayMs(error: unknown, attempt: number, capMs = 60000): number {
+  const fallback = Math.min(capMs, 4000 * (attempt + 1));
 
   if (!(error instanceof Error)) return fallback;
 
@@ -95,7 +100,7 @@ function getRetryDelayMs(error: unknown, attempt: number): number {
 
   if (retryMatch) {
     const seconds = Math.ceil(Number(retryMatch[1]));
-    if (!Number.isNaN(seconds)) return (seconds + 2) * 1000;
+    if (!Number.isNaN(seconds)) return Math.min((seconds + 2) * 1000, capMs);
   }
 
   if (msg.includes('"status":"RESOURCE_EXHAUSTED"') || msg.includes("429")) {
@@ -109,7 +114,8 @@ async function extractChunk(
   fileText: string,
   fileName: string,
   chunkFields: FieldDefinition[],
-  retries = 5
+  retries = 5,
+  retryWaitCapMs = 60000
 ): Promise<Record<string, string>> {
   const fieldList = chunkFields
     .map(
@@ -248,7 +254,7 @@ ${fileText}
       );
 
       if (attempt < retries) {
-        const waitMs = getRetryDelayMs(err, attempt);
+        const waitMs = getRetryDelayMs(err, attempt, retryWaitCapMs);
         console.log(`Retrying ${fileName} in ${Math.ceil(waitMs / 1000)}s...`);
         await sleep(waitMs);
       }
@@ -293,9 +299,20 @@ function mergeFields(
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { files, tenderType } = body as {
+    const { files, tenderType, chunkIndex } = body as {
       files: UploadedFile[];
       tenderType?: TenderType;
+      // When provided, process ONLY this one chunk (single Gemini call per
+      // file) instead of looping every chunk for the file in this request.
+      // A single request that runs all N chunks for a large document can
+      // take long enough, especially on the pro model plus provider-side
+      // slowdowns, to exceed a serverless function's execution time limit
+      // (e.g. Vercel's per-invocation cap) — that showed up as the whole
+      // extraction dying mid-way with a timeout once documents/schemas grew.
+      // Chunk-at-a-time keeps each invocation short regardless of document
+      // size or schema size, and each retry becomes a fresh invocation with
+      // its own full time budget instead of eating into one shared clock.
+      chunkIndex?: number;
     };
 
     if (!files || !Array.isArray(files) || files.length === 0) {
@@ -337,9 +354,60 @@ export async function POST(req: Request) {
       );
     }
 
+    const filesProcessed: string[] = [];
+
+    // ── Single-chunk mode: one Gemini call (plus a couple of quick internal
+    // retries) per file, then return immediately. The caller drives the
+    // chunk-by-chunk loop and merges results across calls itself. ──────────
+    if (typeof chunkIndex === "number") {
+      if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= chunks.length) {
+        return NextResponse.json(
+          { error: `Invalid chunkIndex: ${chunkIndex}. Must be between 0 and ${chunks.length - 1}.` },
+          { status: 400 }
+        );
+      }
+
+      const chunk = chunks[chunkIndex];
+      let completedCalls = 0;
+
+      for (const file of validFiles) {
+        const cleanedText = cleanText(file.fileText);
+        if (!cleanedText) {
+          console.warn(`Skipping empty file: ${file.fileName}`);
+          continue;
+        }
+
+        console.log(
+          `Chunk ${chunkIndex + 1}/${chunks.length} for ${file.fileName} (${chunk.length} fields)`
+        );
+
+        // Short internal retry budget with a low wait cap — this invocation
+        // must stay well under the platform's time limit on its own. The
+        // client is responsible for the higher-level retry (a fresh
+        // invocation, with a fresh time budget) if this call fails outright.
+        const chunkResult = await extractChunk(cleanedText, file.fileName, chunk, 1, 8000);
+        mergedFields = mergeFields(mergedFields, chunkResult);
+        completedCalls++;
+        filesProcessed.push(file.fileName);
+      }
+
+      return NextResponse.json({
+        fields: mergedFields,
+        missingFields: [],
+        filesProcessed,
+        totalCallsMade: completedCalls,
+        tenderType: resolvedType,
+        chunkIndex,
+        totalChunks: chunks.length,
+      } satisfies ExtractResponse);
+    }
+
+    // ── Legacy whole-file mode: every chunk for every file in one request.
+    // Kept for any caller that isn't driving the per-chunk loop; the app's
+    // own frontend no longer uses this path for exactly the timeout reason
+    // above. ─────────────────────────────────────────────────────────────
     const totalCalls = validFiles.length * chunks.length;
     let completedCalls = 0;
-    const filesProcessed: string[] = [];
 
     console.log(
       `Tender type: ${resolvedType} -> ${schema.length} fields, ${chunks.length} chunks`
@@ -358,11 +426,11 @@ export async function POST(req: Request) {
 
       console.log(`Processing file: ${file.fileName}`);
 
-      for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-        const chunk = chunks[chunkIndex];
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
 
         console.log(
-          `Chunk ${chunkIndex + 1}/${chunks.length} for ${file.fileName} (${chunk.length} fields)`
+          `Chunk ${i + 1}/${chunks.length} for ${file.fileName} (${chunk.length} fields)`
         );
 
         const chunkResult = await extractChunk(cleanedText, file.fileName, chunk);
