@@ -2351,19 +2351,23 @@ async function extractWordText(buffer: ArrayBuffer): Promise<string> {
   return result.value;
 }
 
-// ─── Tag1/Tag2/Tag3 column display ──────────────────────────────────────────────
+// ─── Tag1..TagN column display ───────────────────────────────────────────────
 // A field always occupies exactly one row. Untagged fields populate the normal
 // "Extracted Value" column, exactly as before. Fields where the model found
-// more than one distinct value populate Tag 1/Tag 2/Tag 3 columns instead. In
-// that case "Extracted Value" is left blank UNLESS the model also found a
-// separate general/common value for that field (fields[`${key}__common`]),
-// in which case both the tags and the Extracted Value column are populated.
+// more than one distinct value populate a variable number of Tag columns
+// instead — there is no fixed cap; the backend stores however many distinct
+// items it actually found as fields[`${key}__tag2`], `${key}__tag3`, ...,
+// and this scans for all of them so the UI/export adapt to whatever count is
+// actually present (typically 2-6, but not limited to that). In that case
+// "Extracted Value" is left blank UNLESS the model also found a separate
+// general/common value for that field (fields[`${key}__common`]), in which
+// case both the tags and the Extracted Value column are populated.
+
+const TAG_KEY_PATTERN = /^(.+)__tag(\d+)$/;
 
 type FieldDisplay = {
   value: string;
-  tag1: string;
-  tag2: string;
-  tag3: string;
+  tags: string[];
   isTagged: boolean;
 };
 
@@ -2372,15 +2376,25 @@ function getFieldDisplay(
   f: FieldDefinition,
 ): FieldDisplay {
   const base = fields[f.key] ?? "Not found";
-  const tag2 = fields[`${f.key}__tag2`];
-  const tag3 = fields[`${f.key}__tag3`];
   const common = fields[`${f.key}__common`];
+  const prefix = `${f.key}__tag`;
 
-  if (!tag2) {
-    return { value: base, tag1: "", tag2: "", tag3: "", isTagged: false };
+  const extraTagEntries: { index: number; value: string }[] = [];
+  for (const key of Object.keys(fields)) {
+    if (!key.startsWith(prefix)) continue;
+    const match = TAG_KEY_PATTERN.exec(key);
+    if (!match || match[1] !== f.key) continue;
+    const value = fields[key];
+    if (value) extraTagEntries.push({ index: Number(match[2]), value });
+  }
+  extraTagEntries.sort((a, b) => a.index - b.index);
+  const extraTags = extraTagEntries.map((e) => e.value);
+
+  if (extraTags.length === 0) {
+    return { value: base, tags: [], isTagged: false };
   }
 
-  return { value: common ?? "", tag1: base, tag2, tag3: tag3 ?? "", isTagged: true };
+  return { value: common ?? "", tags: [base, ...extraTags], isTagged: true };
 }
 
 // ─── OCR helpers (scanned images / no-text-layer PDFs) ─────────────────────────
@@ -2942,6 +2956,18 @@ export default function Home() {
             ? "Wastewater"
             : "Industry & Water Management";
 
+    const allDisplays = activeSchema.map(
+      (f) => [f, getFieldDisplay(extractedFields, f)] as const,
+    );
+    const maxTagCount = Math.max(
+      1,
+      ...allDisplays.map(([, d]) => d.tags.length),
+    );
+    const tagHeaders = Array.from(
+      { length: maxTagCount },
+      (_, i) => `Tag ${i + 1}`,
+    );
+
     const aoa: unknown[][] = [];
     aoa.push([selectedLabel]);
     aoa.push([]);
@@ -2955,19 +2981,17 @@ export default function Home() {
       "Parameter",
       "Mandatory/Optional",
       "Extracted Value",
-      "Tag 1",
-      "Tag 2",
-      "Tag 3",
+      ...tagHeaders,
       "Status",
     ]);
     let srNo = 1;
     for (const section of activeSections) {
       const sectionFields = activeSchema.filter((f) => f.section === section);
       if (sectionFields.length === 0) continue;
-      aoa.push(["", section, "", "", "", "", "", "", ""]);
+      aoa.push(["", section, "", "", "", ...tagHeaders.map(() => ""), ""]);
       for (const f of sectionFields) {
         const display = getFieldDisplay(extractedFields, f);
-        const primaryValue = display.isTagged ? display.tag1 : display.value;
+        const primaryValue = display.isTagged ? display.tags[0] : display.value;
         const status =
           primaryValue === "Not found"
             ? f.required
@@ -2980,9 +3004,7 @@ export default function Home() {
           f.label,
           f.required ? "Mandatory" : "Optional",
           display.value,
-          display.tag1,
-          display.tag2,
-          display.tag3,
+          ...Array.from({ length: maxTagCount }, (_, i) => display.tags[i] ?? ""),
           status,
         ]);
       }
@@ -2994,9 +3016,7 @@ export default function Home() {
       { wch: 52 },
       { wch: 18 },
       { wch: 45 },
-      { wch: 22 },
-      { wch: 22 },
-      { wch: 22 },
+      ...tagHeaders.map(() => ({ wch: 22 })),
       { wch: 12 },
     ];
     XLSX.utils.book_append_sheet(workbook, mainSheet, "Extracted Fields");
@@ -3088,6 +3108,13 @@ export default function Home() {
     () => activeSchema.filter((f) => f.section === activeSection),
     [activeSchema, activeSection],
   );
+  const sectionMaxTagCount = useMemo(() => {
+    if (!extractedFields) return 1;
+    return Math.max(
+      1,
+      ...sectionFields.map((f) => getFieldDisplay(extractedFields, f).tags.length),
+    );
+  }, [sectionFields, extractedFields]);
   const progressPercent =
     progress.totalCalls > 0
       ? Math.round((progress.completedCalls / progress.totalCalls) * 100)
@@ -3656,15 +3683,14 @@ export default function Home() {
                               <th className="bg-[#f7f4ef] px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-teal-700 dark:bg-[#1c1c1f] dark:text-teal-300">
                                 Extracted Value
                               </th>
-                              <th className="bg-amber-500/20 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
-                                Tag 1
-                              </th>
-                              <th className="bg-amber-500/20 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
-                                Tag 2
-                              </th>
-                              <th className="bg-amber-500/20 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">
-                                Tag 3
-                              </th>
+                              {Array.from({ length: sectionMaxTagCount }, (_, i) => (
+                                <th
+                                  key={`tag-head-${i}`}
+                                  className="bg-amber-500/20 px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-amber-700 dark:bg-amber-500/10 dark:text-amber-300"
+                                >
+                                  {`Tag ${i + 1}`}
+                                </th>
+                              ))}
                             </tr>
                           </thead>
                           <tbody>
@@ -3723,15 +3749,14 @@ export default function Home() {
                                       )}
                                     </div>
                                   </td>
-                                  <td className="px-4 py-3 align-top leading-7 text-[#322c26] dark:text-[#e6ddd1]">
-                                    {display.tag1}
-                                  </td>
-                                  <td className="px-4 py-3 align-top leading-7 text-[#322c26] dark:text-[#e6ddd1]">
-                                    {display.tag2}
-                                  </td>
-                                  <td className="px-4 py-3 align-top leading-7 text-[#322c26] dark:text-[#e6ddd1]">
-                                    {display.tag3}
-                                  </td>
+                                  {Array.from({ length: sectionMaxTagCount }, (_, i) => (
+                                    <td
+                                      key={`tag-cell-${f.key}-${i}`}
+                                      className="px-4 py-3 align-top leading-7 text-[#322c26] dark:text-[#e6ddd1]"
+                                    >
+                                      {display.tags[i] ?? ""}
+                                    </td>
+                                  ))}
                                 </tr>
                               );
                             })}

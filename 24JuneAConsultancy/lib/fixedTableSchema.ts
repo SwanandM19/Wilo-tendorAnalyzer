@@ -955,10 +955,12 @@ export type WWSectionName = typeof WW_SECTIONS[number];
 // SHARED HELPERS — work for any schema
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Kept small enough that Gemini's structured-output schema (each taggable
-// field expands to a nested object with value/tag2/tag3/common properties)
-// stays under the provider's constraint-state limit for one request.
-export const CHUNK_SIZE = 30;
+// Kept small enough that Gemini's structured-output schema stays under the
+// provider's constraint-state limit for one request. Taggable fields expand
+// to a nested object with an open-ended "items" array plus "common" (2
+// properties), which is much lighter than a fixed set of named tag
+// properties would be, so this can stay closer to the original chunk size.
+export const CHUNK_SIZE = 35;
 
 export const getFieldsBySection = (
   schema: FieldDefinition[],
